@@ -1,7 +1,7 @@
-"""Global push-to-talk keys (keyboard or mouse side buttons) via low-level hooks.
+"""Global push-to-talk keys: keyboard and mouse via low-level hooks, controllers via XInput.
 
 Key strings:  "key:ctrl_r"  "key:f13"  "key:caps_lock"  "vk:192"  "mouse:x1"  "mouse:x2"
-              "mouse:middle"
+              "mouse:middle"  "pad:rb" (controller, see gamepad.BUTTONS)
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import threading
 
 from pynput import keyboard, mouse
 
+from . import gamepad
 from .typer import INJECT_TAG
 
 log = logging.getLogger(__name__)
@@ -41,6 +42,8 @@ def parse(spec: str) -> tuple[str, int]:
         return "kb", int(val)
     if kind == "mouse":
         return "mouse", {"x1": 1, "x2": 2, "middle": 3}.get(val, 2)
+    if kind == "pad":
+        return "pad", gamepad.BUTTONS.get(val, (0, ""))[0]
     return "kb", 0
 
 
@@ -48,9 +51,14 @@ def describe(spec: str) -> str:
     kind, code = parse(spec)
     if kind == "mouse":
         return {1: "Mouse 4 (back)", 2: "Mouse 5 (forward)", 3: "Middle mouse"}[code]
+    if kind == "pad":
+        return "Pad: " + gamepad.LABEL_BY_BIT.get(code, "unknown button")
     name = VK_NAME.get(code)
     if name:
-        return name.replace("_r", " (right)").replace("_l", " (left)").replace("_", " ").title()
+        for end, side in (("_r", " (right)"), ("_l", " (left)")):
+            if name.endswith(end):
+                name = name[:-2] + side
+        return name.replace("_", " ").title()
     if 0x30 <= code <= 0x5A:
         return chr(code)
     return {0xC0: "` (backtick)", 0xDC: "\\", 0xBA: ";", 0xDE: "'"}.get(code, f"key {code}")
@@ -75,31 +83,50 @@ class HotkeyManager:
         self._ms = None
         self._capture = None        # callable(spec) while capturing a new key
         self._lock = threading.Lock()
+        self._pad = gamepad.GamepadPoller(self._pad_button)
 
     def set_bindings(self, specs: list[str], suppress: bool) -> None:
         with self._lock:
             self._targets = [parse(s) for s in specs]
             self._held.clear()
             self.suppress = suppress
+        self._update_pad()
+
+    def _update_pad(self) -> None:
+        """Only poll the controller when something needs it."""
+        self._pad.set_wanted(self._capture is not None
+                             or any(k == "pad" for k, _ in self._targets))
 
     def capture_next(self, callback) -> None:
         """Next key/mouse button pressed is reported as a spec string (for the settings UI).
         The callback runs on the hook thread - it must only post to a queue."""
         self._capture = callback
+        self._update_pad()
 
     def cancel_capture(self) -> None:
         self._capture = None
+        self._update_pad()
 
     def start(self) -> None:
         self._kb = keyboard.Listener(win32_event_filter=self._kb_filter)
         self._ms = mouse.Listener(win32_event_filter=self._ms_filter)
         self._kb.start()
         self._ms.start()
+        self._pad.start()
 
     def stop(self) -> None:
         for l in (self._kb, self._ms):
             if l:
                 l.stop()
+        self._pad.stop()
+
+    def _pad_button(self, bit: int, down: bool) -> None:
+        """Runs on the controller thread."""
+        if self._capture and down:
+            cb, self._capture = self._capture, None
+            self._safe_call(cb, "pad:" + gamepad.NAME_BY_BIT[bit])
+            return
+        self._hit("pad", bit, down)
 
     # ---------------------------------------------------------- filters
     def _hit(self, kind: str, code: int, down: bool) -> bool:

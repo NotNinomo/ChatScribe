@@ -1,5 +1,6 @@
 """Updater decision logic (no network)."""
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -47,3 +48,27 @@ def test_new_runtime_downloads_full_zip(monkeypatch):
 def test_up_to_date(monkeypatch):
     _fake(monkeypatch, "abc")
     assert updater.check("9.0.0") is None
+
+
+def test_install_script_runs_in_a_folder_with_special_letters(tmp_path):
+    """Issue 2: a user folder with a letter like \u00f8 made the update script miss the app."""
+    app = tmp_path / "S\u00f8ren & \u017b\u00f3\u0142\u0107 100% (x86)" / "ChatScribe"
+    src = app / "_update" / "ChatScribe"
+    for d in (app / "data", src / "lexicon", app / "lexicon"):
+        d.mkdir(parents=True)
+    (app / "config.json").write_text("mine")
+    (app / "lexicon" / "custom.txt").write_text("mine")
+    (app / "app.txt").write_text("old")
+    (src / "app.txt").write_text("new")
+    (src / "config.json").write_text("theirs")
+    (src / "lexicon" / "custom.txt").write_text("theirs")
+    # "start" of a missing ChatScribe.exe would pop an error box - drop that line here.
+    text = "\n".join(line for line in updater.install_script(
+        999999, src, app, app / "_update").splitlines() if not line.startswith("start "))
+    script = tmp_path / "\u00f8 & upd.cmd"
+    script.write_text(text, encoding="utf-8")
+    subprocess.run(f'cmd /s /c ""{script}""', timeout=60, capture_output=True)
+    assert (app / "app.txt").read_text() == "new"
+    assert (app / "config.json").read_text() == "mine"
+    assert (app / "lexicon" / "custom.txt").read_text() == "mine"
+    assert not (app / "_update").exists()

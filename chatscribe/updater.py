@@ -153,26 +153,43 @@ def install_and_restart(src: Path) -> None:
     """Hand off to a script that swaps files once this process exits, then relaunch."""
     if not FROZEN:
         raise RuntimeError("Running from source - update with: git pull")
-    pid = os.getpid()
-    app = APP_DIR
+    script = _write_script("update", install_script(os.getpid(), src, APP_DIR, STAGING))
+    _spawn_detached(f'cmd /s /c ""{script}""')
+    log.info("Update to be installed from %s after exit", src)
+
+
+def _write_script(kind: str, text: str) -> Path:
+    script = Path(tempfile.gettempdir()) / f"chatscribe-{kind}-{os.getpid()}.cmd"
+    script.write_text(text, encoding="utf-8")
+    return script
+
+
+def _bat(path) -> str:
+    """A path as it must be written inside a batch file."""
+    return str(path).replace("%", "%%")
+
+
+# cmd.exe reads batch files in the PC's old "OEM" code page. Without chcp 65001 (UTF-8) an
+# install path with a letter like ø or é in it turns to garbage and nothing is found.
+_BAT_HEAD = "@echo off\nchcp 65001 >nul\n"
+
+
+def install_script(pid: int, src: Path, app: Path, staging: Path) -> str:
+    log_file = _bat(app / "data" / "update.log")
     xf = " ".join(f'"{n}"' for n in KEEP_FILES)
     xd = " ".join(f'"{d}"' for d in KEEP_DIRS)   # by name: data/, models/ are never copied
-    script = Path(tempfile.gettempdir()) / f"chatscribe-update-{pid}.cmd"
-    script.write_text(f"""@echo off
-rem ChatScribe updater - waits for ChatScribe to close, copies the new version in, restarts it.
+    return _BAT_HEAD + f"""rem ChatScribe updater - waits for ChatScribe to close, copies the new version in, restarts it.
 :wait
 tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul && (timeout /t 1 /nobreak >nul & goto wait)
-robocopy "{src}" "{app}" /E /R:5 /W:1 /XF {xf} /XD {xd} /NFL /NDL /NJH /NJS /NP >"{app / 'data' / 'update.log'}"
+robocopy "{_bat(src)}" "{_bat(app)}" /E /IS /IT /R:5 /W:1 /XF {xf} /XD {xd} /NFL /NDL /NJH /NJS /NP >"{log_file}"
 if %ERRORLEVEL% GEQ 8 (
-  echo Update copy failed with code %ERRORLEVEL% >>"{app / 'data' / 'update.log'}"
+  echo Update copy failed with code %ERRORLEVEL% >>"{log_file}"
 ) else (
-  rmdir /s /q "{STAGING}"
+  rmdir /s /q "{_bat(staging)}"
 )
-start "" "{app / 'ChatScribe.exe'}"
+start "" "{_bat(app / 'ChatScribe.exe')}"
 (goto) 2>nul & del "%~f0"
-""", encoding="utf-8")
-    _spawn_detached(f'cmd /c "{script}"')
-    log.info("Update to be installed from %s after exit", src)
+"""
 
 
 def _spawn_detached(cmdline: str) -> None:
@@ -235,12 +252,10 @@ def update_source_and_restart(progress=lambda msg: None) -> None:
     progress("Restarting...")
     pythonw = Path(sys.executable).with_name("pythonw.exe")
     exe = pythonw if pythonw.exists() else Path(sys.executable)
-    script = Path(tempfile.gettempdir()) / f"chatscribe-restart-{os.getpid()}.cmd"
-    script.write_text(f"""@echo off
-:wait
+    script = _write_script("restart", _BAT_HEAD + f""":wait
 tasklist /FI "PID eq {os.getpid()}" 2>nul | find "{os.getpid()}" >nul && (timeout /t 1 /nobreak >nul & goto wait)
-cd /d "{APP_DIR}"
-start "" "{exe}" -m chatscribe
+cd /d "{_bat(APP_DIR)}"
+start "" "{_bat(exe)}" -m chatscribe
 (goto) 2>nul & del "%~f0"
-""", encoding="utf-8")
-    _spawn_detached(f'cmd /c "{script}"')
+""")
+    _spawn_detached(f'cmd /s /c ""{script}""')

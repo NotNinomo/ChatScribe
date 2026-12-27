@@ -84,6 +84,9 @@ def style_root(root: tk.Tk) -> None:
           selectbackground=[("readonly", PANEL)], selectforeground=[("readonly", TEXT)],
           background=[("readonly", "#3a0d07")])
     s.configure("Horizontal.TProgressbar", background=GOLD_DIM, troughcolor=PANEL)
+    s.configure("Vertical.TScrollbar", background="#3a0d07", troughcolor=PANEL,
+                arrowcolor=GOLD, gripcount=0)
+    s.map("Vertical.TScrollbar", background=[("active", "#5c1a0e")])
     root.option_add("*TCombobox*Listbox.background", PANEL)
     root.option_add("*TCombobox*Listbox.foreground", TEXT)
     root.option_add("*TCombobox*Listbox.selectBackground", EDGE)
@@ -181,13 +184,14 @@ class MainWindow:
         self.app = app
         self.root = tk.Tk()
         self.root.title(f"ChatScribe {__version__}")
-        self.root.geometry("540x640")
+        set_size(self.root, 540, 640)
         self.root.minsize(400, 480)
         style_root(self.root)
         self.root.attributes("-topmost", app.cfg.always_on_top)
         self.overlay = Overlay(self.root)
         self.history: list[Result] = []
         self.calib: CalibrationWizard | None = None
+        self.settings: SettingsWindow | None = None
         self._build()
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self.root.after(50, self._tick)
@@ -372,12 +376,16 @@ class MainWindow:
         MyWordsWindow(self)
 
     def open_settings(self) -> None:
-        SettingsWindow(self)
+        if self.settings and self.settings.win.winfo_exists():
+            self.settings.win.lift()
+            return
+        self.settings = SettingsWindow(self)
 
     def open_calibration(self) -> None:
         if self.calib and self.calib.win.winfo_exists():
             self.calib.win.lift()
             return
+        self._save_open_settings()      # or its old silence gate would overwrite the new one
         self.calib = CalibrationWizard(self)
 
     # ------------------------------------------------------------ updates
@@ -414,8 +422,13 @@ class MainWindow:
         if manual or info.version != self.app.cfg.skipped_version:
             UpdateDialog(self, info)
 
+    def _save_open_settings(self) -> None:
+        if self.settings and self.settings.win.winfo_exists():
+            self.settings.save()
+
     def quit(self) -> None:
         try:
+            self._save_open_settings()
             self.app.shutdown()
         finally:
             self.root.destroy()
@@ -527,7 +540,7 @@ class MyWordsWindow:
         w.title("My words")
         w.configure(bg=BG)
         w.attributes("-topmost", True)
-        w.geometry("560x640")
+        set_size(w, 560, 640)
         f = ttk.Frame(w, padding=14)
         f.pack(fill="both", expand=True)
 
@@ -607,6 +620,15 @@ class MyWordsWindow:
             self.refresh()
 
 
+def set_size(win, width: int, height: int) -> None:
+    """Window size in 100%-scaling pixels: grows with Windows' display scaling (the text does
+    too, so a fixed size cut the buttons off) and never gets taller than the screen."""
+    k = max(1.0, win.winfo_fpixels("1i") / 96.0)
+    w = min(int(width * k), win.winfo_screenwidth() - 40)
+    h = min(int(height * k), win.winfo_screenheight() - 110)      # title bar + taskbar
+    win.geometry(f"{w}x{h}")
+
+
 class SettingsWindow:
     def __init__(self, main: MainWindow):
         self.main = main
@@ -617,9 +639,36 @@ class SettingsWindow:
         w.title("ChatScribe settings")
         w.configure(bg=BG)
         w.attributes("-topmost", True)
-        w.geometry("540x790")
-        outer = ttk.Frame(w, padding=14)
-        outer.pack(fill="both", expand=True)
+        # Buttons first, so they always keep their place; everything else scrolls above them.
+        foot = ttk.Frame(w, padding=(14, 8, 14, 12))
+        foot.pack(side="bottom", fill="x")
+        ttk.Button(foot, text="Save", command=self.save).pack(side="right")
+        ttk.Button(foot, text="Cancel", command=self.cancel).pack(side="right", padx=6)
+        canvas = self.canvas = tk.Canvas(w, bg=BG, highlightthickness=0, borderwidth=0)
+        bar = ttk.Scrollbar(w, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=bar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        outer = ttk.Frame(canvas, padding=14)
+        inner = canvas.create_window(0, 0, window=outer, anchor="nw")
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(inner, width=e.width))
+
+        def layout(_=None):
+            canvas.configure(scrollregion=canvas.bbox("all"))
+            fits = outer.winfo_reqheight() <= canvas.winfo_height()
+            if fits and bar.winfo_ismapped():
+                bar.pack_forget()
+            elif not fits and not bar.winfo_ismapped():
+                bar.pack(side="right", fill="y", before=canvas)
+        outer.bind("<Configure>", layout)
+        canvas.bind("<Configure>", layout, add="+")
+
+        def wheel(e):
+            if outer.winfo_reqheight() > canvas.winfo_height():
+                canvas.yview_scroll(-1 if e.delta > 0 else 1, "units")
+            return "break"
+        canvas.configure(yscrollincrement=30)
+        w.bind("<MouseWheel>", wheel)
+        self._wheel = wheel         # drop-downs: scroll the page, don't change the choice
 
         def section(text):
             ttk.Label(outer, text=text, style="Sub.TLabel").pack(anchor="w", pady=(10, 2))
@@ -629,6 +678,7 @@ class SettingsWindow:
         devices = ["(Windows default)"] + list_input_devices()
         self.mic = ttk.Combobox(outer, values=devices, state="readonly", width=60)
         self.mic.set(cfg.input_device or "(Windows default)")
+        self.mic.bind("<MouseWheel>", self._wheel)
         self.mic.pack(anchor="w")
         # Silence gate: where quiet becomes "silence" (the dashed line on the mic meter).
         gate_row = ttk.Frame(outer)
@@ -707,13 +757,14 @@ class SettingsWindow:
                                   state="readonly", width=60)
         cur = next((f"{m} - {d}" for m, d in MODELS if m == cfg.model), cfg.model)
         self.model.set(cur)
+        self.model.bind("<MouseWheel>", self._wheel)
         self.model.pack(anchor="w")
 
-        b = ttk.Frame(outer)
-        b.pack(fill="x", side="bottom", pady=(12, 0))
-        ttk.Button(b, text="Save", command=self.save).pack(side="right")
-        ttk.Button(b, text="Cancel", command=self.cancel).pack(side="right", padx=6)
-        w.protocol("WM_DELETE_WINDOW", self.cancel)
+        # Closing the window keeps your changes; only Cancel throws them away.
+        w.protocol("WM_DELETE_WINDOW", self.save)
+        w.update_idletasks()
+        k = max(1.0, w.winfo_fpixels("1i") / 96.0)
+        set_size(w, 540, int((outer.winfo_reqheight() + foot.winfo_reqheight()) / k) + 40)
         w.bind("<Destroy>", lambda e: e.widget is w and self.app.hotkeys.cancel_capture())
 
     def _gate_changed(self) -> None:
@@ -736,13 +787,14 @@ class SettingsWindow:
             cur = next((p[0] for p in PREFIX_CHOICES if p[1] == bnd.get("prefix", "")), labels[0])
             cb.set(cur)
             cb.bind("<<ComboboxSelected>>", lambda e, i=i, cb=cb: self._set_prefix(i, cb.get()))
+            cb.bind("<MouseWheel>", self._wheel)
             cb.pack(side="left")
             if len(self.bindings) > 1:
                 ttk.Button(row, text="✕", width=3,
                            command=lambda i=i: self._remove_binding(i)).pack(side="left", padx=4)
 
     def _capture(self, i: int, btn) -> None:
-        btn.configure(text="Press a key / mouse button...")
+        btn.configure(text="Press any button...")
 
         def apply(spec):                    # runs on the Tk thread (via the event queue)
             if spec and all(b["key"] != spec for j, b in enumerate(self.bindings) if j != i):
@@ -759,7 +811,7 @@ class SettingsWindow:
     def _add_binding(self) -> None:
         """Ask for the key first - never invent one (a made-up Mouse 5 binding sent
         Discord push-to-talk speech to party chat)."""
-        self.add_btn.configure(text="Press a key or mouse button (Esc cancels)...")
+        self.add_btn.configure(text="Press a key, mouse or controller button (Esc cancels)...")
 
         def apply(spec):                    # runs on the Tk thread (via the event queue)
             self.add_btn.configure(text="+ Add key")
@@ -792,7 +844,13 @@ class SettingsWindow:
         for k, v in self.flags.items():
             setattr(cfg, k, v.get())
         cfg.model = model
-        cfg.save()
+        try:
+            cfg.save()
+        except OSError as e:
+            messagebox.showwarning("ChatScribe", "Your settings work until you close ChatScribe, "
+                                   "but couldn't be saved:\n\n" + str(e) + "\n\nMove the "
+                                   "ChatScribe folder somewhere you can write to, such as "
+                                   "Documents.", parent=self.win)
         self.app.lexicon.shorthand = cfg.shorthand
         self.app.apply_bindings()
         self.main.root.attributes("-topmost", cfg.always_on_top)
@@ -815,7 +873,7 @@ class CalibrationWizard:
         w.title("ChatScribe calibration")
         w.configure(bg=BG)
         w.attributes("-topmost", True)
-        w.geometry("560x470")
+        set_size(w, 560, 470)
         w.protocol("WM_DELETE_WINDOW", self.close)
         self.body = ttk.Frame(w, padding=16)
         self.body.pack(fill="both", expand=True)
@@ -1034,7 +1092,7 @@ class UpdateDialog:
         w.title("ChatScribe update")
         w.configure(bg=BG)
         w.attributes("-topmost", True)
-        w.geometry("500x420")
+        set_size(w, 500, 420)
         w.protocol("WM_DELETE_WINDOW", self.later)
         f = self.body = ttk.Frame(w, padding=16)
         f.pack(fill="both", expand=True)

@@ -62,7 +62,7 @@ Normal dictation tools like Windows voice typing mangle Azeroth: you get "on kir
   | "… scratch that" | *(nothing is sent)* |
 
   A channel only switches on a deliberate command. "Party is ready" and "in the raid tonight…" stay normal chat.
-- **Several push-to-talk keys.** Keyboard keys and mouse side buttons both work, and each key can have its own channel (for example, Mouse 5 → Party, or a key just for **/me emotes**).
+- **Several push-to-talk keys.** Keyboard keys, mouse side buttons and Xbox-style controller buttons all work, and each one can have its own channel (for example, Mouse 5 → Party, or a key just for **/me emotes**).
 - **Fits the game.** A dark, gold-trimmed window in the style of the classic UI, plus an optional click-through "Listening" badge.
 
 ## Download
@@ -102,6 +102,7 @@ Each stage is a small module under [`chatscribe/`](chatscribe):
 | `textproc.py` | Channel commands, punctuation, questions, casing, numbers, chat style |
 | `typer.py` | WoW focus check, clipboard paste via `SendInput`, clipboard restore |
 | `hotkey.py` | Global keyboard / mouse push-to-talk via low-level hooks |
+| `gamepad.py` | Controller push-to-talk via XInput |
 | `calibration.py` | Noise and speech level measurement; learns misheard words |
 | `ui.py` | Main window, overlay, settings, calibration wizard |
 
@@ -185,6 +186,9 @@ It's recommended. With an NVIDIA GPU a line takes about a quarter of a second. W
 
 ### Is it safe to use with WoW?
 ChatScribe only types text into the chat box, the same as pressing keys yourself, and each push-to-talk press produces one chat line. It doesn't read game memory, automate gameplay or modify game files. As with any third-party tool, using it is your own call.
+
+### Can I use a controller button to talk?
+Yes. In Settings → Push-to-talk keys, click the key (or **+ Add key**) and press a button on your controller. Any controller Windows sees as an Xbox controller works; others, such as PlayStation pads, need a tool like Steam Input that presents them as one. The button also still does its normal job in the game, so pick one you don't use there.
 
 ### Nothing shows up in chat
 - Make sure WoW is the active window. Otherwise ChatScribe copies the text to your clipboard instead.

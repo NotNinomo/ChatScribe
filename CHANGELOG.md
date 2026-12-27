@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.4.0
+- **Controller push-to-talk:** bind any Xbox-style controller button (bumpers, triggers, stick
+  clicks, D-pad...) in Settings, just like a key. (#3)
+- Fix: settings such as the push-to-talk key and the silence gate were lost when you closed the
+  Settings window with the X. Closing now saves; only Cancel discards. (#1, #4)
+- Fix: on small or scaled-up screens the Save button was cut off. Settings now fits the screen
+  and scrolls, and all windows follow Windows' display scaling. (#1, #4)
+- Fix: "Update now" failed when ChatScribe was in a folder with special letters (ø, é...).
+  If yours is, download this version by hand once; later updates work. (#2)
+- If settings can't be written to disk, ChatScribe now says so.
+- Fix: Caps Lock, Num Lock and Scroll Lock had garbled names in Settings.
+
 ## 1.3.2
 - Yells go out IN ALL CAPS WITH AN EXCLAMATION POINT! Works for a Yell push-to-talk key
   and for saying "yell, ...". Questions end in "?!". Turn it off in Settings.
